@@ -1,12 +1,17 @@
 # PyInstaller build artifacts
 build/
+build_v5/
 dist/
+TGV_v5/
 *.spec
 
 # Python cache
 __pycache__/
 *.pyc
 *.pyo
+
+# Zip / archive files
+*.zip
 
 # Large image / data folders (not tracked in git)
 20260806-DMS Particle Image/
@@ -16,9 +21,24 @@ sample_image_20260727/
 초기이미지/
 임계값설정/
 1차백업/
+TGV_소개서_PNG/
+DMS제작/
+files/
 
 # Settings saved at runtime (user-local)
 *.json
+
+# Old installer versions
+installer/TGV_PSL_Inspector_v4.3_Setup.exe
+
+# Inno Setup scripts
+*.iss
+
+# Misc
+*.xlsx
+*.pdf
+test.xlsx
+20260716-개선요청.pdf
 
 # Windows
 Thumbs.db
