@@ -4,7 +4,8 @@ import tkinter as tk
 from tkinter import filedialog, messagebox, ttk
 from PIL import Image, ImageTk
 import pandas as pd
-import json, io, os, re, ctypes
+import json, io, os, re, ctypes, threading
+from collections import OrderedDict
 
 # ══════════════════════════════════════════════════════════════════════
 #  디자인 시스템
@@ -1252,8 +1253,7 @@ class UI:
             sb.config(command=lb.yview)
             lb.pack(side=tk.LEFT, fill=tk.BOTH, expand=True)
             sb.pack(side=tk.RIGHT, fill=tk.Y)
-            for f in fl:
-                lb.insert(tk.END, f)
+            lb.insert(tk.END, *fl)
             lb.bind("<<ListboxSelect>>", self.cb['on_file_select'])
             self.tab_lbs[key] = lb
 
@@ -1901,12 +1901,40 @@ class SettingManager:
 
 
 # ══════════════════════════════════════════════════════════════════════
+#  이미지 LRU 캐시 (최근 10장 메모리 유지)
+# ══════════════════════════════════════════════════════════════════════
+class _ImgCache:
+    def __init__(self, maxsize=10):
+        self._d    = OrderedDict()
+        self._max  = maxsize
+        self._lock = threading.Lock()
+
+    def get(self, path):
+        with self._lock:
+            if path in self._d:
+                self._d.move_to_end(path)
+                return self._d[path].copy()
+        try:
+            arr = np.fromfile(path, np.uint8)
+            img = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+        except Exception:
+            return None
+        if img is None:
+            return None
+        with self._lock:
+            if len(self._d) >= self._max:
+                self._d.popitem(last=False)
+            self._d[path] = img
+        return img.copy()
+
+
+# ══════════════════════════════════════════════════════════════════════
 #  5. 메인 컨트롤러
 # ══════════════════════════════════════════════════════════════════════
 class App:
     def __init__(self, root):
         self.root = root
-        root.title("TGV PSL Inspector  v5.0")
+        root.title("TGV PSL Inspector  v6.1")
         root.geometry("1920x1000")
 
         self.dir       = None
@@ -1919,6 +1947,8 @@ class App:
         self.particles = []
         self.vision    = Vision()
         self._cur_mag  = None
+        self._img_cache  = _ImgCache(maxsize=10)  # LRU 이미지 캐시
+        self._sel_after  = None                   # 파일 선택 디바운스 타이머
 
         self.ui = UI(root, dict(
             load_folder      = self.load_folder,
@@ -2013,6 +2043,16 @@ class App:
     def on_file_select(self, e, init=False):
         if not self.dir:
             return
+        if self._sel_after:
+            self.root.after_cancel(self._sel_after)
+            self._sel_after = None
+        if init:
+            self._do_file_load()
+        else:
+            self._sel_after = self.root.after(150, self._do_file_load)
+
+    def _do_file_load(self):
+        self._sel_after = None
         try:
             cur = self.ui.nb.tab(self.ui.nb.select(), "text").split()[0]
             lb  = self.ui.tab_lbs.get(cur)
@@ -2022,19 +2062,32 @@ class App:
             if not sel:
                 return
             fname = lb.get(sel[0])
-            arr   = np.fromfile(os.path.join(self.dir, fname), np.uint8)
-            self.img_orig = cv2.imdecode(arr, cv2.IMREAD_COLOR)
+            path  = os.path.join(self.dir, fname)
+            self.img_orig = self._img_cache.get(path)
             if self.img_orig is None:
                 return
             self._img_orig_backup = self.img_orig.copy()
-            # 파일 변경 시 제외 영역 초기화
             self.exclusions = []
             self.ui.update_excl_count(0)
-            self._detect_holes()
             self.ui.show(self.img_orig, self.ui.lbl_1)
             self.update_all()
+            # 인접 파일 백그라운드 프리로딩
+            self._prefetch_adjacent(lb, sel[0])
         except Exception as ex:
             messagebox.showerror("오류", str(ex))
+
+    def _prefetch_adjacent(self, lb, idx):
+        total = lb.size()
+        paths = []
+        for di in (-1, 1, -2, 2):
+            ni = idx + di
+            if 0 <= ni < total:
+                paths.append(os.path.join(self.dir, lb.get(ni)))
+        if paths:
+            threading.Thread(
+                target=lambda: [self._img_cache.get(p) for p in paths],
+                daemon=True
+            ).start()
 
     # ── 원본 이미지 자르기 ───────────────────────────────────────────
     def crop_apply(self, cropped_img):
